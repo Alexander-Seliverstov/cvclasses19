@@ -6,11 +6,53 @@
 
 #include "cvlib.hpp"
 
-#include <ctime>
+#include <algorithm>
+#include <array>
+#include <random>
 
 namespace cvlib
 {
-// static
+namespace
+{
+    constexpr int BRIEF_RADIUS = 15;
+    constexpr int BRIEF_BITS = 256;
+    constexpr int BRIEF_BYTES = BRIEF_BITS / 8;
+
+    struct BriefPair
+    {
+        cv::Point p;
+        cv::Point q;
+    };
+
+    std::array<BriefPair, BRIEF_BITS> generateBriefPattern()
+    {
+        std::array<BriefPair, BRIEF_BITS> pattern;
+
+        std::mt19937 generator(42);
+
+        std::uniform_int_distribution<int> distribution(
+            -BRIEF_RADIUS, BRIEF_RADIUS
+        );
+
+        for (auto& pair : pattern)
+        {
+            pair.p.x = distribution(generator);
+            pair.p.y = distribution(generator);
+
+            do
+            {
+                pair.q.x = distribution(generator);
+                pair.q.y = distribution(generator);
+            }
+            while (pair.p == pair.q);
+        }
+
+        return pattern;
+    }
+
+    const auto BRIEF_PATTERN = generateBriefPattern();
+}
+
 cv::Ptr<corner_detector_fast> corner_detector_fast::create()
 {
     return cv::makePtr<corner_detector_fast>();
@@ -109,28 +151,101 @@ void corner_detector_fast::detect(cv::InputArray image, CV_OUT std::vector<cv::K
     }
 }
 
-void corner_detector_fast::compute(cv::InputArray, std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors)
+void corner_detector_fast::compute(
+    cv::InputArray image,
+    std::vector<cv::KeyPoint>& keypoints,
+    cv::OutputArray descriptors)
 {
-    std::srand(unsigned(std::time(0))); // \todo remove me
-    // \todo implement any binary descriptor
-    const int desc_length = 2;
-    descriptors.create(static_cast<int>(keypoints.size()), desc_length, CV_32S);
-    auto desc_mat = descriptors.getMat();
+    cv::Mat img = image.getMat();
+
+    if (img.empty())
+    {
+        keypoints.clear();
+        descriptors.release();
+        return;
+    }
+
+    if (img.channels() == 3)
+        cv::cvtColor(img, img, cv::COLOR_BGR2GRAY);
+
+    cv::Mat blurred;
+    cv::GaussianBlur(img, blurred, cv::Size(5, 5), 0);
+    img = blurred;
+
+    keypoints.erase(
+        std::remove_if(
+            keypoints.begin(),
+            keypoints.end(),
+            [&](const cv::KeyPoint& kp)
+            {
+                int x = cvRound(kp.pt.x);
+                int y = cvRound(kp.pt.y);
+
+                return x < BRIEF_RADIUS ||
+                    y < BRIEF_RADIUS ||
+                    x >= img.cols - BRIEF_RADIUS ||
+                    y >= img.rows - BRIEF_RADIUS;
+            }
+        ),
+        keypoints.end()
+    );
+
+    if (keypoints.empty())
+    {
+        descriptors.release();
+        return;
+    }
+
+    descriptors.create(
+        static_cast<int>(keypoints.size()),
+        BRIEF_BYTES,
+        CV_8U
+    );
+
+    cv::Mat desc_mat = descriptors.getMat();
     desc_mat.setTo(0);
 
-    int* ptr = reinterpret_cast<int*>(desc_mat.ptr());
-    for (const auto& pt : keypoints)
+    for (int i = 0; i < desc_mat.rows; ++i)
     {
-        for (int i = 0; i < desc_length; ++i)
+        int x = cvRound(keypoints[i].pt.x);
+        int y = cvRound(keypoints[i].pt.y);
+
+        uchar* descriptor = desc_mat.ptr<uchar>(i);
+
+        for (int j = 0; j < BRIEF_BITS; ++j)
         {
-            *ptr = std::rand();
-            ++ptr;
+            const BriefPair& pair = BRIEF_PATTERN[j];
+
+            uchar p = img.at<uchar>(
+                y + pair.p.y,
+                x + pair.p.x
+            );
+
+            uchar q = img.at<uchar>(
+                y + pair.q.y,
+                x + pair.q.x
+            );
+
+            if (p < q)
+            {
+                descriptor[j / 8] |= (1 << (j % 8));
+            }
         }
     }
 }
 
-void corner_detector_fast::detectAndCompute(cv::InputArray, cv::InputArray, std::vector<cv::KeyPoint>&, cv::OutputArray descriptors, bool /*= false*/)
+void corner_detector_fast::detectAndCompute(
+    cv::InputArray image,
+    cv::InputArray mask,
+    std::vector<cv::KeyPoint>& keypoints,
+    cv::OutputArray descriptors,
+    bool useProvidedKeypoints)
 {
-    // \todo implement me
+    if (!useProvidedKeypoints)
+    {
+        detect(image, keypoints, mask);
+    }
+
+    compute(image, keypoints, descriptors);
 }
 } // namespace cvlib
