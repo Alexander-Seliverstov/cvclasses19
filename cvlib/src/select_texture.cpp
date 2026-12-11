@@ -5,6 +5,7 @@
  */
 
 #include "cvlib.hpp"
+#include <cmath>
 
 namespace
 {
@@ -30,57 +31,122 @@ struct descriptor : public std::vector<double>
         }
         return res;
     }
+
+    double norm_l2() const
+    {
+        double res = 0.0;
+        for (auto v : *this)
+        {
+            res += v * v;
+        }
+        return std::sqrt(res);
+    }
 };
 
-void calculateDescriptor(const cv::Mat& image, int kernel_size, descriptor& descr)
+void calculateDescriptorMaps(const cv::Mat& image,
+                             int kernel_size,
+                             const cv::Size& windowSize,
+                             std::vector<cv::Mat>& maps)
 {
-    descr.clear();
-    const double th = CV_PI / 4;
-    const double lm = 10.0;
-    const double gm = 0.5;
-    cv::Mat response;
-    cv::Mat mean;
-    cv::Mat dev;
+    maps.clear();
 
-    // \todo implement complete texture segmentation based on Gabor filters
-    // (find good combinations for all Gabor's parameters)
-    for (auto sig = 5; sig <= 15; sig += 5)
+    for (double lm : {6.0, 12.0})
     {
-        cv::Mat kernel = cv::getGaborKernel(cv::Size(kernel_size, kernel_size), sig, th, lm, gm);
-        cv::filter2D(image, response, CV_32F, kernel);
-        cv::meanStdDev(response, mean, dev);
-        descr.emplace_back(mean.at<double>(0));
-        descr.emplace_back(dev.at<double>(0));
+        const double sig = lm / 2.0;
+
+        for (int angle = 0; angle < 180; angle += 45)
+        {
+            const double th = angle * CV_PI / 180.0;
+
+            for (double gm : {0.5, 1.0})
+            {
+                for (double ps : {0.0, CV_PI / 2})
+                {
+                    cv::Mat kernel = cv::getGaborKernel(
+                        cv::Size(kernel_size, kernel_size),
+                        sig, th, lm, gm, ps);
+
+                    cv::Mat response;
+                    cv::filter2D(image, response, CV_32F, kernel);
+
+                    cv::Mat mean;
+                    cv::Mat meanSquare;
+
+                    cv::boxFilter(response, mean,
+                                  CV_64F, windowSize);
+
+                    cv::sqrBoxFilter(response, meanSquare,
+                                     CV_64F, windowSize);
+
+                    cv::Mat variance = meanSquare - mean.mul(mean);
+
+                    cv::max(variance, 0.0, variance);
+
+                    cv::Mat dev;
+                    cv::sqrt(variance, dev);
+
+                    maps.emplace_back(mean);
+                    maps.emplace_back(dev);
+                }
+            }
+        }
     }
 }
+
+void calculateDescriptor(const std::vector<cv::Mat>& maps,
+                         const cv::Point& center,
+                         descriptor& descr)
+{
+    descr.clear();
+
+    for (const auto& map : maps)
+    {
+        descr.emplace_back(map.at<double>(center.y, center.x));
+    }
+}
+
 } // namespace
 
 namespace cvlib
 {
-cv::Mat select_texture(const cv::Mat& image, const cv::Rect& roi, double eps)
+cv::Mat select_texture(const cv::Mat& image,
+                       const cv::Rect& roi,
+                       double eps)
 {
-    cv::Mat imROI = image(roi);
+    int kernel_size = std::min(roi.height, roi.width) / 2;
 
-    const int kernel_size = std::min(roi.height, roi.width) / 2; // \todo round to nearest odd
+    if (kernel_size % 2 == 0)
+    {
+        ++kernel_size;
+    }
+
+    std::vector<cv::Mat> maps;
+    calculateDescriptorMaps(image, kernel_size, roi.size(), maps);
 
     descriptor reference;
-    calculateDescriptor(image(roi), kernel_size, reference);
+
+    const cv::Point referenceCenter(
+        roi.x + roi.width / 2,
+        roi.y + roi.height / 2);
+
+    calculateDescriptor(maps, referenceCenter, reference);
 
     cv::Mat res = cv::Mat::zeros(image.size(), CV_8UC1);
 
     descriptor test(reference.size());
-    cv::Rect baseROI = roi - roi.tl();
 
-    // \todo move ROI smoothly pixel-by-pixel
-    for (int i = 0; i < image.size().width / roi.width; ++i)
+    for (int y = 0; y <= image.rows - roi.height; ++y)
     {
-        for (int j = 0; j < image.size().height / roi.height; ++j)
+        for (int x = 0; x <= image.cols - roi.width; ++x)
         {
-            auto curROI = baseROI + cv::Point(roi.width * i, roi.height * j);
-            calculateDescriptor(image(curROI), kernel_size, test);
+            const cv::Point center(
+                x + roi.width / 2,
+                y + roi.height / 2);
 
-            // \todo implement and use norm L2
-            res(curROI) = 255 * ((test - reference).norm_l1() <= eps);
+            calculateDescriptor(maps, center, test);
+
+            res.at<uchar>(center.y, center.x) =
+                255 * ((test - reference).norm_l2() <= eps);
         }
     }
 
