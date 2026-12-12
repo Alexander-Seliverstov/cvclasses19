@@ -28,20 +28,44 @@ cv::Mat select_texture(const cv::Mat& image, const cv::Rect& roi, double eps);
 class motion_segmentation : public cv::BackgroundSubtractor
 {
     public:
-    /// \brief ctor
+    enum class Method
+    {
+        Mean,
+        OneGaussian
+    };
+
     motion_segmentation();
 
-    /// \see cv::BackgroundSubtractor::apply
-    void apply(cv::InputArray image, cv::OutputArray fgmask, double learningRate = -1) override;
+    void apply(cv::InputArray image, cv::OutputArray fgmask,
+               double learningRate = -1) override;
 
-    /// \see cv::BackgroundSubtractor::BackgroundSubtractor
-    void getBackgroundImage(cv::OutputArray backgroundImage) const override
+    void getBackgroundImage(
+        cv::OutputArray backgroundImage) const override
     {
-        backgroundImage.assign(bg_model_);
+        bg_model_.convertTo(backgroundImage, CV_8U);
+    }
+
+    void set_threshold(double threshold)
+    {
+        threshold_ = threshold;
+    }
+
+    void set_method(Method method)
+    {
+        if (method_ != method)
+        {
+            method_ = method;
+            bg_model_.release();
+            variance_.release();
+        }
     }
 
     private:
     cv::Mat bg_model_;
+    cv::Mat variance_;
+
+    double threshold_ = 50.0;
+    Method method_ = Method::Mean;
 };
 
 /// \brief FAST corner detection algorithm
