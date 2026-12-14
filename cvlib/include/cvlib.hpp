@@ -140,7 +140,14 @@ class descriptor_matcher : public cv::DescriptorMatcher
 /// \brief Stitcher for merging images into big one
 class Stitcher
 {
-    /// \todo design and implement
+    public:
+    Stitcher();
+
+    cv::Mat stitch(const cv::Mat& img1, const cv::Mat& img2);
+
+    private:
+    cv::Ptr<corner_detector_fast> detector_;
+    descriptor_matcher matcher_;
 };
 } // namespace cvlib
 
